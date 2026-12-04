@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -109,12 +110,18 @@ def run(benchmark: str, task_ids_file: str | Path, n_trials: int, max_budget_usd
                 task = tasks[task_id]
                 for trial in range(n_trials):
                     for attempt in range(guard["max_retries"] + 1):
-                        # TODO(Pre-flight 1 – budget cap): HARD cap — stop the whole job before an attempt if spent >= max_budget_usd
+                        # HARD cap — stop the whole job before an attempt if spent >= max_budget_usd
                         # OR if spent + max_attempt_usd > max_budget_usd (the next attempt could push spend past the cap).
                         # Checking only spent >= cap lets the job overshoot by one attempt.
-                        raise NotImplementedError("TODO(Pre-flight 1 – budget cap)")
-                        # TODO(Pre-flight 2 – reset database): every attempt (retries included) starts from a fresh DB with its own clock
-                        raise NotImplementedError("TODO(Pre-flight 2 – reset database)")
+                        if spent >= max_budget_usd or spent + max_attempt_usd > max_budget_usd:
+                            raise BudgetExceeded
+                        # Every attempt (retries included) starts from a fresh DB with its own clock.
+                        # A deterministic, attempt-specific clock makes replay reproducible while ensuring a
+                        # retry cannot inherit either DB state or the previous attempt's clock.
+                        offset = int(hashlib.sha256(task_id.encode()).hexdigest()[:8], 16) % 86400 + trial * 10 + attempt
+                        stamp = (datetime(2026, 12, 3, tzinfo=timezone.utc) + timedelta(seconds=offset)).strftime(
+                            "%Y-%m-%dT%H:%M:%SZ")
+                        env = RetailEnv(clock=lambda value=stamp: value)
                         initial_hash = end_state_hash(env.db)
                         seed = f"{cfg['seed']}|{task_id}|{trial}|{attempt}"
                         ep = run_episode(task, env, h, m, s, seed=seed, max_turns=guard["max_turns"])

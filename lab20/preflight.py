@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-from datetime import datetime
+from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 
@@ -168,8 +168,40 @@ def verify_pilot(out_dir: str | Path, expected_tasks: int = 3) -> list[str]:
         (report the offending task_id/trial/attempt);
       * no record ended with an environment problem: status 'error' or termination_reason 'infra_error'.
     """
-    # TODO(Pre-flight 3 – pilot check): implement the pilot checks listed in the docstring
-    raise NotImplementedError("TODO(Pre-flight 3 – pilot check)")
+    path = Path(out_dir) / "results.jsonl"
+    if not path.is_file():
+        return [f"missing {path.name}"]
+    problems: list[str] = []
+    try:
+        records = read_jsonl(path)
+    except (OSError, ValueError) as exc:
+        return [f"cannot read {path.name}: {exc}"]
+    task_ids = {r.get("task_id") for r in records if isinstance(r.get("task_id"), str)}
+    if len(task_ids) != expected_tasks:
+        problems.append(f"expected {expected_tasks} distinct task ids, found {len(task_ids)}")
+    fresh = fresh_db_hash()
+    for i, rec in enumerate(records):
+        where = f"record {i} ({rec.get('task_id', '?')}/{rec.get('trial', '?')}/{rec.get('attempt', '?')})"
+        for key, typ in PILOT_REQUIRED.items():
+            value = rec.get(key)
+            if key not in rec or not isinstance(value, typ) or (key in {"trial", "attempt"} and isinstance(value, bool)):
+                problems.append(f"{where}: missing or invalid {key}")
+        if rec.get("status") not in {"pass", "fail", "error"}:
+            problems.append(f"{where}: invalid status {rec.get('status')!r}")
+        for section, keys in (("agent_tokens", ("input", "cached_input", "output")),
+                              ("sim_tokens", ("input", "output"))):
+            tokens = rec.get(section)
+            if isinstance(tokens, dict):
+                for key in keys:
+                    if not isinstance(tokens.get(key), int) or isinstance(tokens.get(key), bool):
+                        problems.append(f"{where}: invalid {section}.{key}")
+        if isinstance(rec.get("wall_clock_sec"), bool):
+            problems.append(f"{where}: invalid wall_clock_sec")
+        if rec.get("initial_db_hash") != fresh:
+            problems.append(f"{where}: dirty initial DB hash")
+        if rec.get("status") == "error" or rec.get("termination_reason") == "infra_error":
+            problems.append(f"{where}: environment error ({rec.get('termination_reason') or rec.get('status')})")
+    return problems
 
 
 def should_fallback(health_events: list[dict], spent_usd: float, budget_usd: float,
@@ -184,5 +216,31 @@ def should_fallback(health_events: list[dict], spent_usd: float, budget_usd: flo
     Return (decision, reason) where reason is a short English sentence that mentions the longest streak in
     minutes (1 decimal) or the budget figures.
     """
-    # TODO(Pre-flight 4 – fallback rule): decide whether to switch to BFCL multi-turn
-    raise NotImplementedError("TODO(Pre-flight 4 – fallback rule)")
+    events = []
+    for event in health_events:
+        try:
+            ts = datetime.fromisoformat(event["ts"].replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            events.append((ts, bool(event["ok"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    events.sort(key=lambda x: x[0])
+    longest = 0.0
+    first = last = None
+    for ts, ok in events:
+        if ok:
+            if first is not None:
+                longest = max(longest, (last - first).total_seconds() / 60.0)
+            first = last = None
+        elif first is None:
+            first = last = ts
+        else:
+            last = ts
+    if first is not None:
+        longest = max(longest, (last - first).total_seconds() / 60.0)
+    if spent_usd > budget_usd:
+        return True, f"Spend ${spent_usd:.2f} exceeded budget ${budget_usd:.2f}; switch to BFCL multi-turn."
+    if longest > window_min:
+        return True, f"User-simulator failure streak lasted {longest:.1f} minutes, more than {window_min:.1f}; switch to BFCL multi-turn."
+    return False, f"No fallback needed; longest user-simulator failure streak was {longest:.1f} minutes."

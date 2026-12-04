@@ -1,0 +1,1 @@
+Run 0 pass^1 was 43.0% and Run 3 was 90.0%, a total gap of +47.0 percentage points. The layer deltas are Δ_Harness +24 passes (+51.1% of gap), Δ_Simulator +7 passes (+14.9% of gap), Δ_Model +16 passes (+34.0% of gap). Harness has the largest absolute delta, so fixing Harness is priority #1. The replication residual versus the GV reference is +0.0 percentage points (+0 passes).

@@ -25,7 +25,7 @@ def render_report() -> str:
     excl = json.loads((REPORTS / "audit_exclusions.json").read_text())
     adj = read_csv(REPORTS / "audit_adjudication.csv")
     ofat_rows = read_csv(REPORTS / "ofat_attribution.csv")
-    comment = (REPORTS / "ofat_commentary.md").read_text().strip()
+    comment = (REPORTS / "ofat_commentary.md").read_text(encoding="utf-8").strip()
     base = json.loads((REPORTS / "baseline_metrics.json").read_text())
     prio = read_csv(REPORTS / "failure_priority.csv")
     man = yaml.safe_load((ROOT / "baseline_manifest.yaml").read_text())
